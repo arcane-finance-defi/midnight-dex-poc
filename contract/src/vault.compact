@@ -1,0 +1,127 @@
+pragma language_version >= 0.16;
+
+import CompactStandardLibrary;
+import "../node_modules/openzeppelin-compact/contracts/src/access/AccessControl" prefix AccessControl_;
+import "../node_modules/openzeppelin-compact/contracts/src/token/MultiToken" prefix MultiToken_;
+import "./src/Math" prefix Math_;
+
+export ledger lpTokens: Set<Uint<128>>;
+
+constructor(
+  uri: Opaque<"string">,
+) {
+  MultiToken_initialize(uri);
+}
+
+circuit tokenAdminRole(id: Uint<128>): Bytes<32> {
+  return persistentHash<Vector<2, Bytes<32>>>([pad(32, "TOKEN_OWNER_ROLE"), id as Field as Bytes<32>]);
+}
+
+export circuit createToken(id: Uint<128>, amount: Uint<128>): [] {
+  assert(!MultiToken__balances.member(disclose(id)), "Token already created");
+  const role: Bytes<32> = tokenAdminRole(id);
+  const owner: Either<ZswapCoinPublicKey, ContractAddress> = left<ZswapCoinPublicKey,ContractAddress>(ownPublicKey());
+  AccessControl_grantRole(role, owner);
+  MultiToken__mint(owner, id, amount);
+}
+
+export circuit mintToken(
+  to: Either<ZswapCoinPublicKey, ContractAddress>,
+  id: Uint<128>,
+  amount: Uint<128>
+): [] {
+  assert(MultiToken__balances.member(disclose(id)), "Token not created");
+
+  const role: Bytes<32> = tokenAdminRole(id);
+  AccessControl_assertOnlyRole(role);
+  
+  MultiToken__mint(to, id, amount);
+}
+
+export circuit uri(id: Uint<128>): Opaque<"string"> {
+  return MultiToken_uri(id);
+}
+
+export circuit balanceOf(
+  account: Either<ZswapCoinPublicKey, ContractAddress>,
+  id: Uint<128>,
+): Uint<128> {
+  return MultiToken_balanceOf(account, id);
+}
+
+export circuit setApprovalForAll(
+  operator: Either<ZswapCoinPublicKey, ContractAddress>,
+  approved: Boolean
+): [] {
+  return MultiToken_setApprovalForAll(operator, approved);
+}
+
+export circuit isApprovedForAll(
+  account: Either<ZswapCoinPublicKey, ContractAddress>,
+  operator: Either<ZswapCoinPublicKey, ContractAddress>
+): Boolean {
+  return MultiToken_isApprovedForAll(account, operator);
+}
+
+export circuit transferFrom(
+  from: Either<ZswapCoinPublicKey, ContractAddress>,
+  to: Either<ZswapCoinPublicKey, ContractAddress>,
+  id: Uint<128>,
+  value: Uint<128>,
+): [] {
+  return MultiToken_transferFrom(from, to, id, value);
+}
+
+export circuit transfer(
+  from: Either<ZswapCoinPublicKey, ContractAddress>, 
+  to: Either<ZswapCoinPublicKey, ContractAddress>, 
+  id: Uint<128>, 
+  value: Uint<128>
+): [] {
+  return MultiToken__transfer(from, to, id, value);
+}
+
+export ledger pools: Map<Bytes<32>, Map<Boolean, Uint<128>>>;
+
+circuit poolIdToLPTokenId(poolId: Bytes<32>): Uint<128> {
+  const MAX_UINT128: Uint<128> = 340282366920938463463374607431768211455;
+  const poolIdField = Math_mod(poolId as Field, MAX_UINT128 as Field);
+  return poolIdField as Uint<128>;
+}
+
+export circuit createPool(
+  tokenAId: Uint<128>,
+  tokenBId: Uint<128>,
+  amountA: Uint<128>,
+  amountB: Uint<128>
+): Bytes<32> {
+  const MAX_UINT128: Uint<128> = 340282366920938463463374607431768211455;
+  assert(MultiToken__balances.member(disclose(tokenAId)), "Token A not created");
+  assert(MultiToken__balances.member(disclose(tokenBId)), "Token B not created");
+  
+  const isTokensReverted = tokenAId > tokenBId;
+  const token1Id = isTokensReverted ? tokenBId : tokenAId;
+  const token2Id = isTokensReverted ? tokenAId : tokenBId;
+  const amount1 = isTokensReverted ? amountB : amountA;
+  const amount2 = isTokensReverted ? amountA : amountB;
+
+  const poolId: Bytes<32> = disclose(persistentHash<Vector<3, Bytes<32>>>([pad(32, "POOL_ID"), token1Id as Field as Bytes<32>, token2Id as Field as Bytes<32>]));
+  assert(!pools.member(poolId), "Pool already created");
+
+  pools.insertDefault(poolId);
+  pools.lookup(poolId).insert(false, disclose(amount1));
+  pools.lookup(poolId).insert(true, disclose(amount2));
+
+  const lpTokenId: Uint<128> = poolIdToLPTokenId(poolId);
+  const lpTokenAmount = amount1 * amount2;
+  assert(lpTokenAmount <= MAX_UINT128, "LP token amount is too large");
+
+  const owner = disclose(left<ZswapCoinPublicKey, ContractAddress>(ownPublicKey()));
+  MultiToken__mint(owner, lpTokenId, lpTokenAmount as Uint<128>);
+  lpTokens.insert(disclose(lpTokenId));
+
+  MultiToken__burn(owner, token1Id, amount1);
+  MultiToken__burn(owner, token2Id, amount2);
+
+  return poolId;
+}

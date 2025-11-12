@@ -1,0 +1,23 @@
+pragma language_version >= 0.16;
+
+module Math {
+    import CompactStandardLibrary;
+
+    export circuit sqr(a: Field): Field {
+        return a * a;
+    }
+
+    export witness wit_divide(a: Field, b: Field): Field;
+
+    export circuit divide(a: Field, b: Field): Field {
+        const result = wit_divide(a, b);
+        assert(result * b == a, "Division result is incorrect");
+        return disclose(result);
+    }
+
+    export circuit mod(a: Field, b: Field): Field {
+        const q = divide(a, b);
+        const r = a - q * b;
+        return r;
+    }
+}
